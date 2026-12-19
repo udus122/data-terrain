@@ -1,0 +1,493 @@
+---
+interface Props {
+  en: boolean
+  demo?: string
+}
+const { en, demo } = Astro.props
+import { deflateRawSync } from 'node:zlib'
+import elevation from '../lib/elevation.sql?raw'
+import densitySql from '../lib/density.sql?raw'
+import priceSql from '../lib/price.sql?raw'
+
+// Queria's /s viewer expects a v3 flow document with a table block.
+function share(title: string, sql: string) {
+  const doc = {
+    version: 3,
+    title,
+    layout: 'flow',
+    params: {},
+    data: { result: { type: 'table', query: 'SELECT * FROM (\n' + sql.trim() + '\n)' } },
+    blocks: [{ id: 'b1', type: 'spec', spec: { input: 'table', from: 'result' } }],
+  }
+  return 'https://queria.io/s#' + deflateRawSync(JSON.stringify(doc)).toString('base64url')
+}
+const ids = ['density', 'price', 'elevation']
+const layers = [
+  {
+    label: en ? 'Tokyo I' : '東京 I',
+    title: en ? '2020 · People per km²' : '2020年・人口密度',
+    query: share(en ? 'Tokyo · Population density (2020)' : '東京の人口密度（2020年）', densitySql),
+    src: 'https://www.e-stat.go.jp/gis',
+    credit: en ? 'Statistics Bureau, 2020 Census (e-Stat)' : '総務省統計局「国勢調査」（e-Stat）',
+  },
+  {
+    label: en ? 'Tokyo II' : '東京 II',
+    title: en ? '2026 · Mean official price' : '2026年・平均公示地価',
+    query: share(en ? 'Tokyo · Official land prices (2026)' : '東京の公示地価（2026年）', priceSql),
+    src: 'https://www.reinfolib.mlit.go.jp/',
+    credit: en ? 'MLIT, Real Estate Information Library' : '国土交通省「不動産情報ライブラリ」',
+  },
+  {
+    label: en ? 'Mt Fuji' : '富士山',
+    title: en ? 'Mean elevation · 1 km grid' : '1kmメッシュの平均標高',
+    query: share(en ? 'Mt Fuji · Mean elevation' : '富士山周辺の平均標高', elevation),
+    src: 'https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-G04-a.html',
+    credit: en ? 'MLIT, Japan (G04-a)' : '国土交通省「国土数値情報」',
+  },
+]
+---
+
+<figure hidden id="terrain" class={demo ? 'demo' : 'full'}>
+  {
+    demo && (
+      <div class="project">
+        <strong>Data Terrain</strong>
+        <a data-open href={demo}>
+          {en ? 'Open artwork' : '作品を開く'} →
+        </a>
+      </div>
+    )
+  }
+  <div role="group" aria-label={en ? 'Terrain layer' : '表示するデータ'}>
+    {
+      layers.map((l, i) => (
+        <button type="button" aria-pressed={i === 0} data-key={ids[i]}>
+          {l.label}
+        </button>
+      ))
+    }
+  </div>
+  {
+    !demo && (
+      <div class="settings">
+        <label>
+          {en ? 'Relief' : '高さ'} <input type="range" min="20" max="100" value="100" />
+        </label>
+        <button type="button" data-style>
+          {en ? 'Show dots' : '点で見る'}
+        </button>
+      </div>
+    )
+  }
+  <button
+    class="surface"
+    type="button"
+    aria-label={en
+      ? 'Press or drag to lift the terrain.'
+      : '押すかドラッグすると地形が持ち上がります。'}
+  >
+    <canvas width={demo ? 1000 : 2000} height={demo ? 460 : 920} aria-hidden="true"></canvas>
+  </button>
+  <figcaption>
+    <details>
+      <summary>{en ? 'Data sources' : 'データの出典'}</summary>
+      {
+        layers.map((l) => (
+          <small data-credit>
+            {l.label} · {l.title}
+            <br />
+            <a href={l.src}>{en ? 'Adapted from ' + l.credit : l.credit + 'を加工'}</a> ·{' '}
+            <a href={l.query}>{en ? 'SQL on Queria' : 'QueriaでSQLを見る'} ↗</a>
+          </small>
+        ))
+      }
+    </details>
+  </figcaption>
+</figure>
+<script>
+  import grid from '../lib/fuji.json'
+  import { density, price } from '../lib/tokyo.json'
+  const figure = document.querySelector<HTMLElement>('#terrain')!
+  const button = figure.querySelector<HTMLButtonElement>('.surface')!
+  const tabs = Array.from(figure.querySelectorAll<HTMLButtonElement>('[aria-pressed]'))
+  const canvas = button.querySelector('canvas')!
+  const open = figure.querySelector<HTMLAnchorElement>('[data-open]')
+  const alternate = document.querySelector<HTMLAnchorElement>('[data-locale-switch]')
+  const slider = figure.querySelector<HTMLInputElement>('input')
+  const style = figure.querySelector<HTMLButtonElement>('[data-style]')
+  let relief = 1,
+    dots = false
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    const scale = canvas.width / 1000
+    ctx.scale(scale, scale)
+    figure.hidden = false
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+    const last = grid.length - 1
+    const columns = grid[0].length
+    // Resample Tokyo onto the same drawing grid.
+    function sample(data: (number | null)[][], u: number, v: number, exponent: number) {
+      const x = u * (data[0].length - 1),
+        y = v * (data.length - 1)
+      const i = Math.floor(x),
+        j = Math.floor(y)
+      const dx = x - i,
+        dy = y - j
+      const h = (r: number, c: number) => ((data[r]?.[c] ?? 0) / 1000) ** exponent
+      const height =
+        (1 - dy) * ((1 - dx) * h(j, i) + dx * h(j, i + 1)) +
+        dy * ((1 - dx) * h(j + 1, i) + dx * h(j + 1, i + 1))
+      return height
+    }
+    const lines = grid.map((row, j) =>
+      row.map((height, i) => {
+        const u = i / (columns - 1),
+          v = j / last
+        const base = 211 + 205 * v
+        const pop = sample(density, u, v, 1)
+        const land = sample(price, u, v, 0.49)
+        const levels = [base - pop * 6.35, base - land * 1.92, base - height * 0.075]
+        const y = levels[0]
+        return {
+          x: u * 1000,
+          base,
+          y,
+          from: y,
+          delay: 190 * u + 90 * v,
+          levels,
+          offset: 0,
+          velocity: 0,
+        }
+      }),
+    )
+    const hues = [-37, 89, 0]
+    let layer = 0,
+      start = -Infinity,
+      hue = hues[0],
+      fromHue = hue
+    tabs.forEach(
+      (tab, i) =>
+        (tab.onclick = () => {
+          if (layer === i) return
+          layer = i
+          syncLink()
+          tabs.forEach((el, k) => el.setAttribute('aria-pressed', String(k === i)))
+          for (const row of lines) for (const p of row) p.from = p.y
+          fromHue = hue
+          start = performance.now()
+          requestDraw()
+        }),
+    )
+    function syncLink() {
+      const hash = '#' + tabs[layer].dataset.key
+      if (open) open.hash = hash
+      else {
+        if (alternate) alternate.hash = hash
+        if (location.hash !== hash) history.replaceState(null, '', hash)
+        figure.style.setProperty('--blue', ['#65e2ee', '#ff91dc', '#a5a1ff'][layer])
+      }
+    }
+    let target = lines[last / 2][Math.floor(columns / 2)]
+    let pointer: number | undefined
+    let held = false,
+      until = 0,
+      frame = 0,
+      previous = 0
+    function render(c: CanvasRenderingContext2D) {
+      c.clearRect(0, 0, canvas.width, canvas.height)
+      c.lineWidth = 2.2
+      for (const [j, row] of lines.entries()) {
+        const t = j / last
+        c.beginPath()
+        c.moveTo(0, row[0].y - row[0].offset)
+        for (let i = 1; i < columns - 1; i++) {
+          const a = row[i],
+            b = row[i + 1]
+          c.quadraticCurveTo(
+            a.x,
+            a.y - a.offset,
+            (a.x + b.x) / 2,
+            (a.y - a.offset + b.y - b.offset) / 2,
+          )
+        }
+        const end = row[columns - 1]
+        c.lineTo(end.x, end.y - end.offset)
+        c.strokeStyle = 'hsl(' + (249 + hue - 51 * t) + ' 91% ' + (64 - 14 * t) + '%)'
+        if (dots) {
+          c.fillStyle = c.strokeStyle
+          for (const p of row) c.fillRect(p.x - 1.6, p.y - p.offset - 1.6, 3.2, 3.2)
+        } else c.stroke()
+      }
+    }
+    function tick(now: number) {
+      frame = 0
+      const dt = Math.min(0.032, (now - previous) / 1000)
+      previous = now
+      const lift = !reduced.matches && (held || now < until)
+      const elapsed = reduced.matches ? Infinity : now - start
+      const ease = (ms: number) => {
+        const t = Math.max(0, Math.min(ms / 920, 1))
+        return t * t * t * (10 + t * (6 * t - 15))
+      }
+      hue = fromHue + (hues[layer] - fromHue) * ease(elapsed)
+      let moving = elapsed < 1200
+      for (const row of lines)
+        for (const p of row) {
+          if (start !== -Infinity)
+            p.y =
+              p.from +
+              (p.base + (p.levels[layer] - p.base) * relief - p.from) * ease(elapsed - p.delay)
+          const distance = ((p.x - target.x) / 105) ** 2 + ((p.y - target.y) / 82) ** 2
+          const goal = lift ? Math.min(100, p.y * 0.66) * Math.exp(-distance * 0.65) : 0
+          // Damped spring per sample. Keep momentum as the pointer moves on.
+          p.velocity = (p.velocity + (goal - p.offset) * 300 * dt) * Math.exp(-19 * dt)
+          p.offset += p.velocity * dt
+          if (Math.abs(goal - p.offset) > 0.08 || Math.abs(p.velocity) > 0.6) moving = true
+          else {
+            p.velocity = 0
+            p.offset = goal
+          }
+        }
+      if (elapsed >= 1200) start = -Infinity
+      render(ctx!)
+      if (moving || (!held && lift)) frame = requestAnimationFrame(tick)
+    }
+    function requestDraw() {
+      if (!frame) {
+        previous = performance.now()
+        frame = requestAnimationFrame(tick)
+      }
+    }
+    function point(event: PointerEvent) {
+      const box = canvas.getBoundingClientRect()
+      const x = ((event.clientX - box.left) * 1000) / box.width
+      const y = ((event.clientY - box.top) * 460) / box.height
+      const i = Math.max(0, Math.min(columns - 1, Math.round((x * (columns - 1)) / 1000)))
+      // Hit-test the resting surface so a stationary finger never jumps between moving ridges.
+      let nearest = lines[0][i]
+      for (const row of lines)
+        if (Math.abs(row[i].y - y) < Math.abs(nearest.y - y)) nearest = row[i]
+      target = nearest
+      requestDraw()
+    }
+    function press() {
+      held = true
+      until = performance.now() + 180
+      requestDraw()
+    }
+    function release() {
+      pointer = undefined
+      held = false
+      requestDraw()
+    }
+    button.onpointerdown = (e) => {
+      if (!e.isPrimary || e.button !== 0) return
+      pointer = e.pointerId
+      button.setPointerCapture(pointer)
+      point(e)
+      press()
+    }
+    button.onpointermove = (e) => {
+      if (e.pointerId === pointer) point(e)
+    }
+    button.onlostpointercapture = (e) => {
+      if (e.pointerId === pointer) release()
+    }
+    button.onkeydown = (e) => {
+      if (!e.repeat && (e.key === ' ' || e.key === 'Enter')) press()
+    }
+    button.onkeyup = (e) => {
+      if (e.key === ' ' || e.key === 'Enter') release()
+    }
+    button.onblur = release
+    if (style)
+      style.onclick = () => {
+        dots = !dots
+        style.textContent =
+          document.documentElement.lang === 'en'
+            ? dots
+              ? 'Show lines'
+              : 'Show dots'
+            : dots
+              ? '線で見る'
+              : '点で見る'
+        requestDraw()
+      }
+    if (slider)
+      slider.oninput = () => {
+        relief = Number(slider.value) / 100
+        start = -Infinity
+        hue = hues[layer]
+        for (const row of lines)
+          for (const p of row) p.y = p.base + (p.levels[layer] - p.base) * relief
+        requestDraw()
+      }
+    if (!open) {
+      layer = Math.max(
+        0,
+        tabs.findIndex((t) => t.dataset.key === location.hash.slice(1)),
+      )
+      tabs.forEach((t, i) => t.setAttribute('aria-pressed', String(layer === i)))
+      hue = fromHue = hues[layer]
+      for (const row of lines) for (const p of row) p.y = p.levels[layer]
+    }
+    syncLink()
+    render(ctx)
+  }
+</script>
+<style>
+  figure {
+    margin: 0;
+    width: 100%;
+    color: var(--soft);
+  }
+  [role='group'] {
+    display: flex;
+    justify-content: flex-start;
+    gap: 4px;
+    margin-bottom: 5px;
+  }
+  [aria-pressed] {
+    font-size: 13px;
+    padding: 5px 10px;
+    border-radius: 20px;
+  }
+  [aria-pressed='true'] {
+    background: color-mix(in srgb, var(--blue) 12%, transparent);
+    color: var(--blue);
+    font-weight: 600;
+  }
+  .surface {
+    display: block;
+    width: 100%;
+    cursor: grab;
+    touch-action: pan-y pinch-zoom;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .surface:active {
+    cursor: grabbing;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    mask-image: linear-gradient(90deg, transparent, #000 6% 94%, transparent);
+  }
+  :global(.dark) canvas {
+    filter: brightness(1.32);
+  }
+  details {
+    font-size: 12px;
+    margin-top: 8px;
+  }
+  summary {
+    width: fit-content;
+    cursor: pointer;
+  }
+  summary:hover {
+    color: var(--blue);
+  }
+  strong {
+    color: var(--ink);
+    font-size: 14px;
+  }
+  small {
+    display: block;
+    font-size: 11px;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+  @media (max-width: 760px) {
+    figure {
+      max-width: 420px;
+      justify-self: center;
+    }
+  }
+  .project,
+  .settings {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .project {
+    justify-content: space-between;
+    font-size: 13px;
+    margin-bottom: 8px;
+  }
+  .project strong {
+    font-size: 17px;
+    letter-spacing: -0.02em;
+  }
+  .project a {
+    color: var(--blue);
+  }
+  .full {
+    max-width: none;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+  }
+  .full > * {
+    grid-column: 1/-1;
+  }
+  .full [role='group'] {
+    grid-column: 1;
+    margin: 0;
+    flex-wrap: wrap;
+  }
+  .full .settings {
+    grid-column: 2;
+    justify-content: end;
+    font-size: 13px;
+  }
+  .full .settings button {
+    color: var(--blue);
+    min-width: 66px;
+  }
+  .settings label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  input {
+    accent-color: var(--blue);
+    width: 100px;
+  }
+  .full .surface {
+    max-width: min(100%, 125vh);
+    justify-self: center;
+    margin-block: 14px;
+  }
+  .full canvas {
+    mask-image: linear-gradient(90deg, transparent, #000 2% 98%, transparent);
+  }
+  .full [aria-pressed] {
+    font-size: 14px;
+    padding: 7px 14px;
+  }
+  .full small {
+    font-size: 12px;
+    margin-top: 12px;
+  }
+  .full a {
+    color: var(--blue);
+  }
+  @media (max-width: 720px) {
+    .full {
+      display: block;
+    }
+    .full .settings {
+      justify-content: space-between;
+      margin-top: 14px;
+    }
+    .full [aria-pressed] {
+      font-size: 13px;
+      padding: 6px 10px;
+    }
+    .full .surface {
+      margin-block: 28px;
+    }
+  }
+</style>

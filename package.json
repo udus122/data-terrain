@@ -1,0 +1,9 @@
+{
+  "name": "data-terrain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": ["src/components", "src/lib"],
+  "scripts": {"dev":"astro dev","build":"astro build","preview":"astro preview","check":"astro check"},
+  "devDependencies": {"astro":"7.5.2","@astrojs/check":"0.9.12","@types/node":"^24","typescript":"5.9.3","prettier":"3.10.3","prettier-plugin-astro":"0.14.1"}
+}
