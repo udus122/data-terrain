@@ -2,6 +2,10 @@
 
 東京と富士山のオープンデータから描く、触って遊べる地形です。画面を押すと線が持ち上がり、離すと元の形に戻ります。線と点の表示を切り替えたり、高さを変えたりできます。
 
+[作品を開く](https://udus122.github.io/data-terrain/) · [English](https://udus122.github.io/data-terrain/en/)
+
+GitHub Pages への公開は Actions の「Publish Data Terrain」を main で手動実行します。push では公開されません。
+
 Node.js 24 と npm を使います。
 
 ```sh
